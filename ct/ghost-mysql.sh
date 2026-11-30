@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Scripts root: this repository. Set before build.func loads so install/ and
+# the generated /usr/bin/update point here instead of community-scripts/ProxmoxVE.
+export COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/honey720/community-scripts-ProxmoxVE-custom/main}"
+_cs_boot="${COMMUNITY_SCRIPTS_CORE_DIR:-$(dirname "${BASH_SOURCE[0]}")/../../core}/core/build.func"
+# shellcheck disable=SC1090
+source "$_cs_boot" 2>/dev/null || source <(curl -fsSL "${COMMUNITY_SCRIPTS_CORE_URL:-https://raw.githubusercontent.com/community-scripts/core/main}/core/build.func")
+# Copyright (c) 2021-2026 community-scripts ORG
+# Author: fabrice1236 (original Ghost script) | LeeDH (MySQL 8.4, update, MariaDB migration)
+# License: MIT | https://github.com/community-scripts/ProxmoxVE/raw/main/LICENSE
+# Source: https://ghost.org/ | Github: https://github.com/TryGhost/Ghost
+
+APP="Ghost-MySQL"
+var_tags="${var_tags:-cms;blog}"
+var_cpu="${var_cpu:-2}"
+var_ram="${var_ram:-1024}"
+var_disk="${var_disk:-8}"
+var_os="${var_os:-debian}"
+var_version="${var_version:-13}"
+var_arm64="${var_arm64:-no}"
+var_unprivileged="${var_unprivileged:-1}"
+
+header_info "$APP"
+variables
+color
+catch_errors
+
+GHOST_DIR="${GHOST_DIR:-/var/www/ghost}"
+GHOST_SUDOERS="/etc/sudoers.d/zz-ghost-cli"
+MYSQL_LOCAL_CNF="/etc/mysql/mysql.conf.d/zz-ghost-local.cnf"
+
+# Owner of the Ghost install directory; ghost-cli refuses to run as root.
+ghost_owner() {
+  stat -c '%U' "$GHOST_DIR"
+}
+
+# Runs ghost-cli as the install owner. ghost-cli calls sudo for systemd and
+# permission checks, so passwordless sudo is granted only for this call.
+ghost_cli() {
+  local owner rc=0
+  owner="$(ghost_owner)"
+  echo "${owner} ALL=(ALL) NOPASSWD:ALL" >"$GHOST_SUDOERS"
+  chmod 440 "$GHOST_SUDOERS"
+  sudo -u "$owner" -H bash -c 'cd "$1" && shift && ghost "$@"' _ "$GHOST_DIR" "$@" || rc=$?
+  rm -f "$GHOST_SUDOERS"
+  return "$rc"
+}
+
+ghost_service() {
+  systemctl list-unit-files 'ghost_*' --no-legend 2>/dev/null | awk 'NR==1 {print $1}'
+}
+
+ghost_version() {
+  node -p "require('${GHOST_DIR}/current/package.json').version" 2>/dev/null
+}
+
+# Prints one field of database.connection from config.production.json.
+ghost_db_field() {
+  node -p "(require('${GHOST_DIR}/config.production.json').database.connection || {})['$1'] || ''"
+}
+
+# Ghost answers 200, or 301/302 when the request host differs from its url.
+ghost_health() {
+  local i code
+  for i in $(seq 1 30); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:2368/ 2>/dev/null || true)"
+    [[ "$code" =~ ^(200|301|302)$ ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+# MySQL listens on loopback only (IPv4 and IPv6; Ghost may connect over ::1).
+mysql_bind_local() {
+  mkdir -p "$(dirname "$MYSQL_LOCAL_CNF")"
+  cat >"$MYSQL_LOCAL_CNF" <<'EOF'
+[mysqld]
+bind-address = 127.0.0.1,::1
+mysqlx-bind-address = 127.0.0.1
+EOF
+  systemctl restart mysql
+}
+
+is_mariadb() {
+  command -v mariadbd >/dev/null 2>&1 || mysqld --version 2>/dev/null | grep -qi mariadb
+}
+
+sql_escape() {
+  local s="${1//\\/\\\\}"
+  printf '%s' "${s//\'/\'\'}"
+}
+
+# Moves an install made by the removed community-scripts Ghost script
+# (MariaDB) to MySQL 8.4, the only database Ghost supports in production.
+migrate_mariadb_to_mysql() {
+  msg_warn "MariaDB detected. Ghost supports MySQL 8 only; the database must be migrated before updating."
+  if [[ ! -t 0 ]] && [[ ! -r /dev/tty ]]; then
+    msg_error "Migration needs a terminal. Run 'update' from the container console."
+    exit 1
+  fi
+  echo -e "${INFO}${YW}Take a PVE snapshot of this container first (pct snapshot <CTID> pre-mysql).${CL}"
+  local answer=""
+  read -r -p "Type 'migrate' to continue: " answer </dev/tty || true
+  if [[ "$answer" != "migrate" ]]; then
+    msg_error "Aborted. Nothing was changed."
+    exit 0
+  fi
+
+  local db user pass ts work svc dumper
+  db="$(ghost_db_field database)"
+  user="$(ghost_db_field user)"
+  pass="$(ghost_db_field password)"
+  if [[ -z "$db" || -z "$user" || "$user" == "root" ]]; then
+    msg_error "Unsupported database settings in config.production.json (database='${db}', user='${user}')."
+    exit 1
+  fi
+  ts="$(date +%Y%m%d-%H%M%S)"
+  work="/root/ghost-migrate-${ts}"
+  mkdir -p "$work"
+  chmod 700 "$work"
+  svc="$(ghost_service)"
+
+  msg_info "Stopping Ghost"
+  [[ -n "$svc" ]] && systemctl stop "$svc"
+  msg_ok "Stopped Ghost"
+
+  msg_info "Dumping MariaDB database '${db}'"
+  dumper="$(command -v mariadb-dump || command -v mysqldump)"
+  "$dumper" -u root --single-transaction --routines --triggers \
+    --default-character-set=utf8mb4 --skip-dump-date "$db" >"$work/mariadb.sql"
+  chmod 600 "$work/mariadb.sql"
+  msg_ok "Dumped to ${work}/mariadb.sql"
+
+  # MariaDB 11 dumps open with a sandbox-mode line the mysql client rejects,
+  # and use uca1400 collations that MySQL does not have. uca1400 maps to the
+  # matching UCA 9.0.0 collation (0900); utf8mb3 has none, so it gets unicode_ci.
+  msg_info "Converting dump for MySQL 8.4"
+  sed -e '/^\/\*M!999999\\- enable the sandbox mode \*\//d' \
+    -e 's/utf8mb4_uca1400_as_cs/utf8mb4_0900_as_cs/g' \
+    -e 's/utf8mb4_uca1400_[a-z_]*/utf8mb4_0900_ai_ci/g' \
+    -e 's/utf8mb3_uca1400_[a-z_]*/utf8mb3_unicode_ci/g' \
+    "$work/mariadb.sql" >"$work/mysql.sql"
+  chmod 600 "$work/mysql.sql"
+  msg_ok "Converted dump"
+
+  msg_info "Removing MariaDB (data kept in /var/lib/mysql.mariadb-${ts})"
+  systemctl stop mariadb 2>/dev/null || true
+  $STD apt-get purge -y 'mariadb-*'
+  [[ -d /var/lib/mysql ]] && mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"
+  [[ -d /etc/mysql ]] && mv /etc/mysql "/etc/mysql.mariadb-${ts}"
+  rm -f /etc/apt/sources.list.d/mariadb.sources /etc/apt/sources.list.d/mariadb.list
+  msg_ok "Removed MariaDB"
+
+  MYSQL_VERSION="8.4" setup_mysql
+  mysql_bind_local
+
+  msg_info "Restoring database into MySQL 8.4"
+  local e_db e_user e_pass
+  e_db="${db//\`/\`\`}"
+  e_user="$(sql_escape "$user")"
+  e_pass="$(sql_escape "$pass")"
+  mysql -u root <<EOF
+CREATE DATABASE IF NOT EXISTS \`${e_db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER IF NOT EXISTS '${e_user}'@'%' IDENTIFIED BY '${e_pass}';
+ALTER USER '${e_user}'@'%' IDENTIFIED BY '${e_pass}';
+GRANT ALL ON \`${e_db}\`.* TO '${e_user}'@'%';
+FLUSH PRIVILEGES;
+EOF
+  mysql -u root "$db" <"$work/mysql.sql"
+  msg_ok "Restored database"
+
+  msg_info "Starting Ghost"
+  [[ -n "$svc" ]] && systemctl start "$svc"
+  if ! ghost_health; then
+    msg_error "Ghost did not answer on :2368 after migration. Check 'journalctl -u ${svc}' or restore the PVE snapshot."
+    exit 1
+  fi
+  msg_ok "Migrated to MySQL 8.4 (dumps: ${work}, old data: /var/lib/mysql.mariadb-${ts})"
+}
+
+function update_script() {
+  header_info
+  check_container_storage
+  check_container_resources
+  rm -f "$GHOST_SUDOERS"
+
+  if [[ ! -f "${GHOST_DIR}/config.production.json" ]]; then
+    msg_error "No ${APP} Installation Found!"
+    exit
+  fi
+
+  if is_mariadb; then
+    migrate_mariadb_to_mysql
+  fi
+
+  # Ghost raises its minimum Node.js patch level between minor releases
+  # (6.79 needs ^22.23.5). setup_nodejs upgrades within the same major and
+  # refreshes the NodeSource signing key, without which apt keeps a stale index.
+  NODE_VERSION="22" setup_nodejs
+
+  msg_info "Updating Ghost-CLI"
+  $STD npm install -g ghost-cli@latest
+  msg_ok "Updated Ghost-CLI"
+
+  # Ghost 6.79+ pins pnpm 12, which only pnpm 11.10+ installs; ghost-cli's
+  # doctor stops the update when the global pnpm is older.
+  msg_info "Updating pnpm"
+  $STD npm install -g pnpm@latest
+  msg_ok "Updated pnpm $(pnpm -v 2>/dev/null)"
+
+  local current latest
+  current="$(ghost_version)"
+  latest="$(npm view ghost version 2>/dev/null)"
+  if [[ -z "$current" || -z "$latest" ]]; then
+    msg_error "Could not read Ghost versions (installed='${current}', latest='${latest}')."
+    exit 1
+  fi
+  if [[ "$current" == "$latest" ]]; then
+    msg_ok "Ghost is already at v${current}"
+    exit
+  fi
+  if [[ "${current%%.*}" != "${latest%%.*}" ]]; then
+    msg_warn "Major upgrade v${current} -> v${latest} is not run automatically."
+    echo -e "${INFO}${YW}Read the Ghost upgrade notes, take a PVE snapshot, then run:${CL}"
+    echo -e "${TAB}sudo -u $(ghost_owner) -H bash -c 'cd ${GHOST_DIR} && ghost update'"
+    exit
+  fi
+
+  msg_info "Updating Ghost v${current} -> v${latest}"
+  if ! ghost_cli update --no-prompt; then
+    msg_error "ghost update failed. Restore the PVE snapshot, or run 'ghost update --rollback' in ${GHOST_DIR}."
+    exit 1
+  fi
+  msg_ok "Updated Ghost to v$(ghost_version)"
+
+  if ghost_health; then
+    msg_ok "Ghost answers on :2368"
+  else
+    msg_error "Ghost does not answer on :2368. Check 'journalctl -u $(ghost_service)'."
+    exit 1
+  fi
+  exit
+}
+
+start
+build_container
+description
+
+msg_ok "Completed successfully!\n"
+echo -e "${CREATING}${GN}${APP} setup has been successfully initialized!${CL}"
+echo -e "${INFO}${YW}Access it using the following URL:${CL}"
+echo -e "${GATEWAY}${BGN}http://${IP}:2368${CL}"
