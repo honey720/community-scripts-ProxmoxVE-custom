@@ -112,25 +112,23 @@ migrate_mariadb_to_mysql() {
   fi
   # Same mechanism as the engine's own prompts (ui/menu.func, pve/vm-core.func):
   # whiptail drawn directly on the terminal, outside $STD.
-  if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "Database migration required: MariaDB -> MySQL 8.4" --defaultno \
+  # The box shrinks to fit small terminals; --scrolltext keeps the rest reachable.
+  local term_rows term_cols box_h box_w
+  term_rows="$(tput lines </dev/tty 2>/dev/null || echo 24)"
+  term_cols="$(tput cols </dev/tty 2>/dev/null || echo 80)"
+  box_h=$((term_rows - 2 < 18 ? term_rows - 2 : 18))
+  box_w=$((term_cols - 4 < 64 ? term_cols - 4 : 64))
+  if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "MariaDB detected" --defaultno \
     --yes-button "Migrate" --no-button "Cancel" --scrolltext --yesno \
-"Ghost supports only MySQL 8 in production. This container runs
-Ghost on MariaDB, so the database is migrated before the update.
+"Ghost needs MySQL 8. This will:
+  - dump the database to /root/ghost-migrate-<time>/
+  - remove MariaDB and install MySQL 8.4
+  - restore the dump and update Ghost
 
-  1. Stop Ghost (the site is down until step 5 finishes)
-  2. Dump the database to /root/ghost-migrate-<time>/
-  3. Move MariaDB data to /var/lib/mysql.mariadb-<time>
-  4. Remove the MariaDB packages
-  5. Install MySQL 8.4, restore the dump, start Ghost
-  6. Update Ghost within its current major version
+MySQL install takes minutes - do not interrupt.
+If interrupted, run 'update' again to resume.
 
-WARNING
-  - MariaDB is removed. Going back needs a PVE snapshot.
-  - Installing MySQL takes several minutes without output.
-    Do not interrupt. If interrupted, run 'update' again
-    to resume from step 5.
-
-Take a snapshot first:  pct snapshot <CTID> pre-mysql" 23 72; then
+Take a snapshot first:  pct snapshot <CTID> pre-mysql" "$box_h" "$box_w"; then
     msg_error "Aborted. Nothing was changed."
     exit 0
   fi
