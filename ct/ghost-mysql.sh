@@ -20,6 +20,21 @@ var_version="${var_version:-13}"
 var_arm64="${var_arm64:-no}"
 var_unprivileged="${var_unprivileged:-1}"
 
+# The engine reads banners only from community-scripts/core, which has none for
+# ghost-mysql. Read this repository's ct/headers/ghost-mysql instead.
+# Menus call header_info many times, so download once.
+_ghost_header=""
+header_info() {
+  [[ -n "$_ghost_header" ]] || _ghost_header="$(curl -fsSL --connect-timeout 5 "${COMMUNITY_SCRIPTS_URL}/ct/headers/ghost-mysql" 2>/dev/null)" || _ghost_header=""
+  _cs_clear 2>/dev/null || clear
+  if [[ -n "$_ghost_header" ]]; then
+    echo "$_ghost_header"
+  else
+    echo "${_CS_FALLBACK_HEADER:-Community Scripts}"
+    echo "  ${APP:-}"
+  fi
+}
+
 header_info "$APP"
 variables
 color
