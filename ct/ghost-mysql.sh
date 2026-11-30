@@ -103,14 +103,27 @@ sql_escape() {
 # (MariaDB) to MySQL 8.4, the only database Ghost supports in production.
 migrate_mariadb_to_mysql() {
   msg_warn "MariaDB detected. Ghost supports MySQL 8 only; the database must be migrated before updating."
-  if [[ ! -t 0 ]] && [[ ! -r /dev/tty ]]; then
-    msg_error "Migration needs a terminal. Run 'update' from the container console."
-    exit 1
+  # Unattended runs (bulk updater, no terminal) change nothing.
+  if [[ ! -r /dev/tty ]] || ! tty -s </dev/tty 2>/dev/null; then
+    msg_error "Migration needs a terminal. Run 'update' from the container console. Nothing was changed."
+    exit 0
   fi
-  echo -e "${INFO}${YW}Take a PVE snapshot of this container first (pct snapshot <CTID> pre-mysql).${CL}"
-  local answer=""
-  read -r -p "Type 'migrate' to continue: " answer </dev/tty || true
-  if [[ "$answer" != "migrate" ]]; then
+  # Same mechanism as the engine's own prompts (ui/menu.func, pve/vm-core.func):
+  # whiptail drawn directly on the terminal, outside $STD.
+  if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "MariaDB -> MySQL 8.4" --defaultno \
+    --yes-button "Migrate" --no-button "Cancel" --yesno \
+"Ghost supports only MySQL 8 in production. This will:
+
+  1. Stop Ghost and dump the database to /root/ghost-migrate-<time>/
+  2. Move MariaDB data to /var/lib/mysql.mariadb-<time>
+  3. Remove the MariaDB packages
+  4. Install MySQL 8.4 and restore the dump
+  5. Update Ghost
+
+Take a PVE snapshot of this container first:
+  pct snapshot <CTID> pre-mysql
+
+Continue?" 20 72; then
     msg_error "Aborted. Nothing was changed."
     exit 0
   fi

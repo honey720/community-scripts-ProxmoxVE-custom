@@ -72,7 +72,7 @@ For LXCs built with the original community-scripts Ghost script, or any LXC with
    chmod +x /usr/bin/update'
    ```
 3. Run `update` from the container console.
-   - If the database is MariaDB, it is migrated to MySQL 8.4 first (see below). You must type `migrate` at the prompt.
+   - If the database is MariaDB, it is migrated to MySQL 8.4 first (see below). A Yes/No dialog lists the changes and defaults to Cancel. Without a terminal (bulk updater) nothing is changed.
    - Ghost is then upgraded to the latest release of the same major version.
 
 From then on, when the community-scripts bulk updater runs `update` in this container, it runs the script from this repository.
