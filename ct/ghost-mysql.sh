@@ -112,7 +112,7 @@ migrate_mariadb_to_mysql() {
   fi
   # Same mechanism as the engine's own prompts (ui/menu.func, pve/vm-core.func):
   # whiptail drawn directly on the terminal, outside $STD.
-  if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "MariaDB -> MySQL 8.4 migration" --defaultno \
+  if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "Database migration required: MariaDB -> MySQL 8.4" --defaultno \
     --yes-button "Migrate" --no-button "Cancel" --scrolltext --yesno \
 "Ghost supports only MySQL 8 in production. This container runs
 Ghost on MariaDB, so the database is migrated before the update.
