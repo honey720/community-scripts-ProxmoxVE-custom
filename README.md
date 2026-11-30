@@ -99,7 +99,7 @@ ghost-cli refuses to run as root and calls sudo. Passwordless sudo is granted th
 4. Converts the dump for MySQL → `mysql.sql`
    - Removes the sandbox-mode line that MariaDB 11 writes at the top of dumps.
    - Converts every utf8mb4 collation (`utf8mb4_uca1400_*` from MariaDB 11, `utf8mb4_unicode_ci`) to `utf8mb4_general_ci`, which both databases have.
-5. Removes the MariaDB packages. Data moves to `/var/lib/mysql.mariadb-<time>`, configuration to `/etc/mysql.mariadb-<time>`.
+5. Moves the data to `/var/lib/mysql.mariadb-<time>` and copies the configuration to `/etc/mysql.mariadb-<time>`, then removes the MariaDB packages without prompts (the "remove all MariaDB databases?" question is pre-answered No).
 6. Installs MySQL 8.4, binds it to loopback, and runs `SET PERSIST default_collation_for_utf8mb4 = utf8mb4_general_ci`. Ghost creates tables with a charset but no collation, so without this MySQL gives new tables `utf8mb4_0900_ai_ci` and foreign keys to the migrated `general_ci` tables fail. The variable can only be set at runtime; MySQL refuses to start if it is put in a `.cnf` file.
 7. Recreates the database and user with the same name and password, then loads `mysql.sql`. Ghost's configuration is not changed.
 8. Starts Ghost and checks that it answers.

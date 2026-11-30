@@ -143,11 +143,17 @@ migrate_mariadb_to_mysql() {
   chmod 600 "$work/mysql.sql"
   msg_ok "Converted dump"
 
+  # Data and config move aside before the purge, so the mariadb-server postrm
+  # has nothing to delete. The debconf answer and noninteractive frontend keep
+  # the purge from opening a dialog, which would hang an unattended update.
   msg_info "Removing MariaDB (data kept in /var/lib/mysql.mariadb-${ts})"
   systemctl stop mariadb 2>/dev/null || true
+  if [[ -d /var/lib/mysql ]]; then mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"; fi
+  if [[ -d /etc/mysql ]]; then cp -a /etc/mysql "/etc/mysql.mariadb-${ts}"; fi
+  echo "mariadb-server mariadb-server/postrm_remove_databases boolean false" | debconf-set-selections
+  export DEBIAN_FRONTEND=noninteractive
   $STD apt-get purge -y 'mariadb-*'
-  [[ -d /var/lib/mysql ]] && mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"
-  [[ -d /etc/mysql ]] && mv /etc/mysql "/etc/mysql.mariadb-${ts}"
+  rm -rf /etc/mysql
   rm -f /etc/apt/sources.list.d/mariadb.sources /etc/apt/sources.list.d/mariadb.list
   msg_ok "Removed MariaDB"
 
