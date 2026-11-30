@@ -81,6 +81,15 @@ EOF
   systemctl restart mysql
 }
 
+# setup_mysql falls back to MariaDB when MySQL fails to install; stop there
+# instead of restoring into the wrong engine.
+require_mysql() {
+  if is_mariadb || ! mysqld --version 2>/dev/null | grep -qi 'mysql community'; then
+    msg_error "MySQL 8.4 was not installed. Restore the PVE snapshot; the MariaDB data is kept in /var/lib/mysql.mariadb-*."
+    exit 1
+  fi
+}
+
 is_mariadb() {
   command -v mariadbd >/dev/null 2>&1 || mysqld --version 2>/dev/null | grep -qi mariadb
 }
@@ -146,18 +155,22 @@ migrate_mariadb_to_mysql() {
   # Data and config move aside before the purge, so the mariadb-server postrm
   # has nothing to delete. The debconf answer and noninteractive frontend keep
   # the purge from opening a dialog, which would hang an unattended update.
+  # mysql-common is shared with MySQL and owns /etc/mysql/my.cnf.fallback; it is
+  # purged together with MariaDB, otherwise MySQL's mysql-common fails to
+  # configure once /etc/mysql is gone.
   msg_info "Removing MariaDB (data kept in /var/lib/mysql.mariadb-${ts})"
   systemctl stop mariadb 2>/dev/null || true
   if [[ -d /var/lib/mysql ]]; then mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"; fi
   if [[ -d /etc/mysql ]]; then cp -a /etc/mysql "/etc/mysql.mariadb-${ts}"; fi
   echo "mariadb-server mariadb-server/postrm_remove_databases boolean false" | debconf-set-selections
   export DEBIAN_FRONTEND=noninteractive
-  $STD apt-get purge -y 'mariadb-*'
+  $STD apt-get purge -y 'mariadb-*' 'galera-*' mysql-common
   rm -rf /etc/mysql
   rm -f /etc/apt/sources.list.d/mariadb.sources /etc/apt/sources.list.d/mariadb.list
   msg_ok "Removed MariaDB"
 
   MYSQL_VERSION="8.4" setup_mysql
+  require_mysql
   mysql_bind_local
   # Ghost migrations create tables with a charset but no COLLATE, so MySQL uses
   # its built-in utf8mb4 default (0900_ai_ci). Foreign keys to the migrated

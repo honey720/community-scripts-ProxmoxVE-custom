@@ -24,6 +24,11 @@ $STD apt install -y \
 msg_ok "Installed Dependencies"
 
 MYSQL_VERSION="8.4" setup_mysql
+# setup_mysql falls back to MariaDB when MySQL fails; Ghost needs MySQL 8.
+if ! mysqld --version 2>/dev/null | grep -qi 'mysql community'; then
+  msg_error "MySQL 8.4 was not installed (setup_mysql fell back to MariaDB)."
+  exit 1
+fi
 
 msg_info "Restricting MySQL to loopback"
 mkdir -p /etc/mysql/mysql.conf.d
