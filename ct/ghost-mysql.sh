@@ -118,8 +118,11 @@ migrate_mariadb_to_mysql() {
   term_cols="$(tput cols </dev/tty 2>/dev/null || echo 80)"
   box_h=$((term_rows - 2 < 18 ? term_rows - 2 : 18))
   box_w=$((term_cols - 4 < 64 ? term_cols - 4 : 64))
+  # Scrollbar only when the box is smaller than the text; otherwise it draws over the border.
+  local scroll=()
+  if ((box_h < 18 || box_w < 64)); then scroll=(--scrolltext); fi
   if ! whiptail --backtitle "Proxmox VE Helper Scripts" --title "MariaDB detected" --defaultno \
-    --yes-button "Migrate" --no-button "Cancel" --scrolltext --yesno \
+    --yes-button "Migrate" --no-button "Cancel" "${scroll[@]}" --yesno \
 "Ghost needs MySQL 8. This will:
   - dump the database to /root/ghost-migrate-<time>/
   - remove MariaDB and install MySQL 8.4
