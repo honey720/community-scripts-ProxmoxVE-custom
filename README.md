@@ -104,6 +104,8 @@ ghost-cli refuses to run as root and calls sudo. Passwordless sudo is granted th
 7. Recreates the database and user with the same name and password, then loads `mysql.sql`. Ghost's configuration is not changed.
 8. Starts Ghost and checks that it answers.
 
+After step 4 the script writes `/root/.ghost-mysql-migration` (the work directory). If the run is interrupted, running `update` again resumes from step 5 and removes the file when Ghost answers. Installing MySQL 8.4 builds the mecab dictionary, which takes several minutes without output; do not interrupt it.
+
 If something goes wrong, roll back to the snapshot from step 1.
 
 ```bash

@@ -28,6 +28,8 @@ catch_errors
 GHOST_DIR="${GHOST_DIR:-/var/www/ghost}"
 GHOST_SUDOERS="/etc/sudoers.d/zz-ghost-cli"
 MYSQL_LOCAL_CNF="/etc/mysql/mysql.conf.d/zz-ghost-local.cnf"
+# Holds the work directory of a MariaDB -> MySQL migration until it completes.
+MIGRATION_MARKER="/root/.ghost-mysql-migration"
 
 # Owner of the Ghost install directory; ghost-cli refuses to run as root.
 ghost_owner() {
@@ -165,23 +167,57 @@ Continue?" 20 72; then
   chmod 600 "$work/mysql.sql"
   msg_ok "Converted dump"
 
-  # Data and config move aside before the purge, so the mariadb-server postrm
-  # has nothing to delete. The debconf answer and noninteractive frontend keep
-  # the purge from opening a dialog, which would hang an unattended update.
-  # mysql-common is shared with MySQL and owns /etc/mysql/my.cnf.fallback; it is
-  # purged together with MariaDB, otherwise MySQL's mysql-common fails to
-  # configure once /etc/mysql is gone.
+  # From here on a rerun of `update` resumes the migration instead of
+  # treating the container as a plain MySQL install.
+  echo "$work" >"$MIGRATION_MARKER"
+  chmod 600 "$MIGRATION_MARKER"
+  finish_mysql_migration "$work"
+}
+
+# Data and config move aside before the purge, so the mariadb-server postrm
+# has nothing to delete. The debconf answer and noninteractive frontend keep
+# the purge from opening a dialog, which would hang an unattended update.
+# mysql-common is shared with MySQL and owns /etc/mysql/my.cnf.fallback; it is
+# purged together with MariaDB, otherwise MySQL's mysql-common fails to
+# configure once /etc/mysql is gone.
+remove_mariadb() {
+  local ts="$1"
   msg_info "Removing MariaDB (data kept in /var/lib/mysql.mariadb-${ts})"
   systemctl stop mariadb 2>/dev/null || true
-  if [[ -d /var/lib/mysql ]]; then mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"; fi
-  if [[ -d /etc/mysql ]]; then cp -a /etc/mysql "/etc/mysql.mariadb-${ts}"; fi
+  if [[ -d /var/lib/mysql && ! -e "/var/lib/mysql.mariadb-${ts}" ]]; then mv /var/lib/mysql "/var/lib/mysql.mariadb-${ts}"; fi
+  if [[ -d /etc/mysql && ! -e "/etc/mysql.mariadb-${ts}" ]]; then cp -a /etc/mysql "/etc/mysql.mariadb-${ts}"; fi
   echo "mariadb-server mariadb-server/postrm_remove_databases boolean false" | debconf-set-selections
   export DEBIAN_FRONTEND=noninteractive
   $STD apt-get purge -y 'mariadb-*' 'galera-*' mysql-common
   rm -rf /etc/mysql
   rm -f /etc/apt/sources.list.d/mariadb.sources /etc/apt/sources.list.d/mariadb.list
   msg_ok "Removed MariaDB"
+}
 
+mariadb_packages_installed() {
+  dpkg-query -W -f='${Package} ${Status}\n' 'mariadb-*' 2>/dev/null | grep -q ' installed$'
+}
+
+# Second half of the migration: remove MariaDB, install MySQL 8.4, restore the
+# converted dump and start Ghost. Safe to run again after an interruption; the
+# dump drops and recreates every table.
+finish_mysql_migration() {
+  local work="$1" ts db user pass svc
+  ts="${work##*/ghost-migrate-}"
+  db="$(ghost_db_field database)"
+  user="$(ghost_db_field user)"
+  pass="$(ghost_db_field password)"
+  svc="$(ghost_service)"
+  if [[ -n "$svc" ]]; then systemctl stop "$svc" 2>/dev/null || true; fi
+
+  if mariadb_packages_installed; then
+    remove_mariadb "$ts"
+  fi
+
+  # A previous run may have been stopped while dpkg was configuring packages.
+  $STD dpkg --configure -a || true
+
+  msg_warn "Installing MySQL 8.4. Building the mecab dictionary takes several minutes without output; do not interrupt."
   MYSQL_VERSION="8.4" setup_mysql
   require_mysql
   mysql_bind_local
@@ -207,11 +243,12 @@ EOF
   msg_ok "Restored database"
 
   msg_info "Starting Ghost"
-  [[ -n "$svc" ]] && systemctl start "$svc"
+  if [[ -n "$svc" ]]; then systemctl start "$svc"; fi
   if ! ghost_health; then
     msg_error "Ghost did not answer on :2368 after migration. Check 'journalctl -u ${svc}' or restore the PVE snapshot."
     exit 1
   fi
+  rm -f "$MIGRATION_MARKER"
   msg_ok "Migrated to MySQL 8.4 (dumps: ${work}, old data: /var/lib/mysql.mariadb-${ts})"
 }
 
@@ -226,8 +263,21 @@ function update_script() {
     exit
   fi
 
-  if is_mariadb; then
+  if [[ -f "$MIGRATION_MARKER" ]]; then
+    local resume_dir
+    resume_dir="$(cat "$MIGRATION_MARKER")"
+    if [[ ! -f "${resume_dir}/mysql.sql" ]]; then
+      msg_error "Unfinished migration found, but ${resume_dir}/mysql.sql is missing. Restore the PVE snapshot."
+      exit 1
+    fi
+    msg_warn "Resuming the unfinished MariaDB -> MySQL migration (${resume_dir})."
+    finish_mysql_migration "$resume_dir"
+  elif is_mariadb; then
     migrate_mariadb_to_mysql
+  fi
+  if ! mysqld --version 2>/dev/null | grep -qi 'mysql community'; then
+    msg_error "MySQL 8.4 is not installed in this container. Ghost needs MySQL 8."
+    exit 1
   fi
 
   # Ghost raises its minimum Node.js patch level between minor releases
