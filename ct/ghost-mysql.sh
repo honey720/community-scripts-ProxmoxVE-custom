@@ -220,7 +220,7 @@ finish_mysql_migration() {
   # A previous run may have been stopped while dpkg was configuring packages.
   $STD dpkg --configure -a || true
 
-  msg_warn "Installing MySQL 8.4. Building the mecab dictionary takes several minutes without output; do not interrupt."
+  msg_warn "Installing MySQL 8.4 takes several minutes; do not interrupt."
   MYSQL_VERSION="8.4" setup_mysql
   require_mysql
   mysql_bind_local
