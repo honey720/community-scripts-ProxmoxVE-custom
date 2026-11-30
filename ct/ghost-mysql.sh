@@ -131,14 +131,14 @@ migrate_mariadb_to_mysql() {
   chmod 600 "$work/mariadb.sql"
   msg_ok "Dumped to ${work}/mariadb.sql"
 
-  # MariaDB 11 dumps open with a sandbox-mode line the mysql client rejects,
-  # and use uca1400 collations that MySQL does not have. uca1400 maps to the
-  # matching UCA 9.0.0 collation (0900); utf8mb3 has none, so it gets unicode_ci.
+  # MariaDB 11 dumps open with a sandbox-mode line the mysql client rejects.
+  # Every table moves to utf8mb4_general_ci: MariaDB-only uca1400 collations do
+  # not exist in MySQL, and the server default below must match the old tables.
   msg_info "Converting dump for MySQL 8.4"
   sed -e '/^\/\*M!999999\\- enable the sandbox mode \*\//d' \
-    -e 's/utf8mb4_uca1400_as_cs/utf8mb4_0900_as_cs/g' \
-    -e 's/utf8mb4_uca1400_[a-z_]*/utf8mb4_0900_ai_ci/g' \
-    -e 's/utf8mb3_uca1400_[a-z_]*/utf8mb3_unicode_ci/g' \
+    -e 's/utf8mb4_uca1400_[a-z_]*/utf8mb4_general_ci/g' \
+    -e 's/utf8mb4_unicode_ci/utf8mb4_general_ci/g' \
+    -e 's/utf8mb3_uca1400_[a-z_]*/utf8mb3_general_ci/g' \
     "$work/mariadb.sql" >"$work/mysql.sql"
   chmod 600 "$work/mysql.sql"
   msg_ok "Converted dump"
@@ -153,6 +153,11 @@ migrate_mariadb_to_mysql() {
 
   MYSQL_VERSION="8.4" setup_mysql
   mysql_bind_local
+  # Ghost migrations create tables with a charset but no COLLATE, so MySQL uses
+  # its built-in utf8mb4 default (0900_ai_ci). Foreign keys to the migrated
+  # general_ci tables then fail; this makes new tables general_ci as well.
+  # Runtime-only variable: it cannot go into a .cnf file.
+  mysql -u root -e "SET PERSIST default_collation_for_utf8mb4 = utf8mb4_general_ci;"
 
   msg_info "Restoring database into MySQL 8.4"
   local e_db e_user e_pass
@@ -160,7 +165,7 @@ migrate_mariadb_to_mysql() {
   e_user="$(sql_escape "$user")"
   e_pass="$(sql_escape "$pass")"
   mysql -u root <<EOF
-CREATE DATABASE IF NOT EXISTS \`${e_db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS \`${e_db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 CREATE USER IF NOT EXISTS '${e_user}'@'%' IDENTIFIED BY '${e_pass}';
 ALTER USER '${e_user}'@'%' IDENTIFIED BY '${e_pass}';
 GRANT ALL ON \`${e_db}\`.* TO '${e_user}'@'%';
