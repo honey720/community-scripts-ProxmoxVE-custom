@@ -43,6 +43,7 @@ COMMUNITY_SCRIPTS_URL=https://raw.githubusercontent.com/honey720/community-scrip
 
 - After install, the container's `/usr/bin/update` points at this repository.
 - MySQL listens on 127.0.0.1 and ::1 only.
+- Ghost's site URL is `http://<container IP>:2368`. To serve it on a domain: `sudo -u ghost-user -H bash -c 'cd /var/www/ghost && ghost config url https://<domain>'`, then `systemctl restart ghost_localhost`.
 - amd64 only. The official MySQL apt repository does not ship arm64 packages.
 
 ### Moving an existing Ghost LXC to this repository

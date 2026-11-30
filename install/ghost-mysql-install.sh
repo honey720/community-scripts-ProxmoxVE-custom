@@ -55,12 +55,15 @@ chmod 775 /var/www/ghost
 # ghost-cli uses sudo for systemd setup; allowed only while installing.
 echo "ghost-user ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/zz-ghost-cli
 chmod 440 /etc/sudoers.d/zz-ghost-cli
-# shellcheck disable=SC2016  # $1..$3 expand in the inner shell, not here
+# Ghost admin rejects requests whose origin differs from the configured url,
+# so use the container IP. Change it later for a domain: ghost config url <url>
+GHOST_URL="http://$(hostname -I | awk '{print $1}'):2368"
+# shellcheck disable=SC2016  # $1..$4 expand in the inner shell, not here
 $STD sudo -u ghost-user -H bash -c 'cd /var/www/ghost && ghost install \
   --db=mysql --dbhost=localhost --dbuser="$1" --dbpass="$2" --dbname="$3" \
-  --url=http://localhost:2368 --ip 0.0.0.0 \
+  --url="$4" --ip 0.0.0.0 \
   --no-prompt --no-setup-nginx --no-setup-ssl --no-setup-mysql --enable --start' \
-  _ "$MYSQL_DB_USER" "$MYSQL_DB_PASS" "$MYSQL_DB_NAME"
+  _ "$MYSQL_DB_USER" "$MYSQL_DB_PASS" "$MYSQL_DB_NAME" "$GHOST_URL"
 rm -f /etc/sudoers.d/zz-ghost-cli
 msg_ok "Installed Ghost"
 
